@@ -4,9 +4,10 @@ interface QRCodeProps {
   value: string;
   size?: number;
   className?: string;
+  id?: string;
 }
 
-export function QRCodeSVG({ value, size = 180, className = '' }: QRCodeProps) {
+export function QRCodeSVG({ value, size = 180, className = '', id }: QRCodeProps) {
   // Matriz de representación gráfica de código QR determinista
   const matrixSize = 21;
   const grid: boolean[][] = [];
@@ -43,7 +44,7 @@ export function QRCodeSVG({ value, size = 180, className = '' }: QRCodeProps) {
 
   return (
     <div className={`inline-block bg-white p-3 rounded-xl border-2 border-slate-200 shadow-md ${className}`}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} fill="none" xmlns="http://www.w3.org/2000/svg">
+      <svg id={id} width={size} height={size} viewBox={`0 0 ${size} ${size}`} fill="none" xmlns="http://www.w3.org/2000/svg">
         <rect width={size} height={size} fill="#FFFFFF" rx="8" />
         {grid.map((row, r) =>
           row.map((cell, c) =>

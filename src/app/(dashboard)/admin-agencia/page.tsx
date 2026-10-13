@@ -2,18 +2,13 @@
 
 import React, { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { AdminDashboardView } from '@/components/AdminDashboardView';
+import { AdminAgenciaView } from '@/components/AdminAgenciaView';
 
 function AdminAgenciaContent() {
   const searchParams = useSearchParams();
   const showAdminNotice = searchParams.get('adminNotice') === 'true';
 
-  return (
-    <AdminDashboardView
-      forcedRole="ADMIN_AGENCIA"
-      showAdminNoticeProp={showAdminNotice}
-    />
-  );
+  return <AdminAgenciaView showAdminNoticeProp={showAdminNotice} />;
 }
 
 export default function AdminAgenciaDashboard() {

@@ -35,6 +35,43 @@ export interface UserProfile {
   rol: UserRoleEnum | string;
   id_agencia?: number | null;
   agencia_nombre?: string | null;
+  id_ventanilla?: number | null;
+  numero_ventanilla?: string | null;
+  activo?: boolean;
   contraseña?: string | null;
   password_hash?: string | null;
 }
+
+export interface StaffMember {
+  id_usuario: string;
+  dni: string;
+  nombres: string;
+  apellidos: string;
+  nombre_completo: string;
+  correo: string;
+  telefono: string | null;
+  id_rol: number;
+  rol_nombre: string;
+  rol: UserRoleEnum;
+  id_agencia: number | null;
+  agencia_nombre: string | null;
+  id_ventanilla: number | null;
+  numero_ventanilla: string | null;
+  activo: boolean;
+}
+
+export interface ClientMember {
+  id_usuario: string;
+  dni: string;
+  nombres: string;
+  apellidos: string;
+  nombre_completo: string;
+  correo: string;
+  telefono: string | null;
+  activo: boolean;
+  fecha_registro?: string;
+  total_citas?: number;
+  citas_pendientes?: number;
+  citas_atendidas?: number;
+}
+

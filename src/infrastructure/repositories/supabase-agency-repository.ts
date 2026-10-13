@@ -217,4 +217,228 @@ export class SupabaseAgencyRepository {
       throw error;
     }
   }
+
+  /**
+   * Obtiene los datos completos de una agencia incluyendo sus dependencias (ventanillas, horario, trámites).
+   */
+  async getAgencyFullDetails(idAgencia: number): Promise<{
+    agencia: any;
+    ventanillasCount: number;
+    diasSemana: number[];
+    horaApertura: string;
+    horaCierre: string;
+    horaInicioAlmuerzo: string;
+    horaFinAlmuerzo: string;
+    tramitesSeleccionados: number[];
+  }> {
+    const supabase = createSupabaseBrowserClient();
+
+    // 1. Consultar datos de la agencia
+    const { data: agencia, error: agError } = await supabase
+      .from('agencia')
+      .select('*')
+      .eq('id_agencia', idAgencia)
+      .single();
+
+    if (agError || !agencia) {
+      throw new Error(agError?.message || 'Agencia no encontrada');
+    }
+
+    // 2. Consultar ventanillas
+    const { data: ventanillas } = await supabase
+      .from('ventanilla')
+      .select('id_ventanilla, activa')
+      .eq('id_agencia', idAgencia);
+
+    const activeVentanillas = (ventanillas || []).filter((v) => v.activa).length;
+    const ventanillasCount = Math.max(1, activeVentanillas || ventanillas?.length || 1);
+
+    // 3. Consultar plantilla de horarios
+    const { data: horarios } = await supabase
+      .from('plantilla_horario_agencia')
+      .select('*')
+      .eq('id_agencia', idAgencia)
+      .order('dia_semana', { ascending: true });
+
+    let diasSemana = [1, 2, 3, 4, 5];
+    let horaApertura = '08:30';
+    let horaCierre = '17:30';
+    let horaInicioAlmuerzo = '13:00';
+    let horaFinAlmuerzo = '14:00';
+
+    if (horarios && horarios.length > 0) {
+      diasSemana = horarios.map((h) => h.dia_semana);
+      const first = horarios[0];
+      if (first.hora_apertura) horaApertura = first.hora_apertura.slice(0, 5);
+      if (first.hora_cierre) horaCierre = first.hora_cierre.slice(0, 5);
+      if (first.hora_inicio_almuerzo) horaInicioAlmuerzo = first.hora_inicio_almuerzo.slice(0, 5);
+      if (first.hora_fin_almuerzo) horaFinAlmuerzo = first.hora_fin_almuerzo.slice(0, 5);
+    }
+
+    // 4. Consultar trámites asociados
+    const { data: tramites } = await supabase
+      .from('agencia_tramite')
+      .select('id_tramite')
+      .eq('id_agencia', idAgencia);
+
+    const tramitesSeleccionados = (tramites || []).map((t) => t.id_tramite);
+
+    return {
+      agencia,
+      ventanillasCount,
+      diasSemana,
+      horaApertura,
+      horaCierre,
+      horaInicioAlmuerzo,
+      horaFinAlmuerzo,
+      tramitesSeleccionados,
+    };
+  }
+
+  /**
+   * Actualiza completamente una agencia y sus dependencias (ventanillas, horario, trámites)
+   */
+  async updateAgencyWithDependencies(
+    idAgencia: number,
+    params: {
+      nombre_agencia: string;
+      direccion: string;
+      distrito: string;
+      provincia?: string;
+      departamento?: string;
+      telefono?: string;
+      latitud?: number;
+      longitud?: number;
+      activa?: boolean;
+      total_ventanillas?: number;
+      dias_semana?: number[];
+      hora_apertura?: string;
+      hora_cierre?: string;
+      hora_inicio_almuerzo?: string;
+      hora_fin_almuerzo?: string;
+      tramite_ids?: number[];
+    }
+  ): Promise<void> {
+    const supabase = createSupabaseBrowserClient();
+
+    // 1. Actualizar tabla agencia
+    const updatePayload: any = {
+      nombre_agencia: params.nombre_agencia.trim(),
+      direccion: params.direccion.trim(),
+      distrito: params.distrito.trim(),
+      provincia: params.provincia?.trim() || null,
+      departamento: params.departamento?.trim() || null,
+      telefono: params.telefono?.trim() || null,
+    };
+
+    if (params.latitud !== undefined) updatePayload.latitud = params.latitud;
+    if (params.longitud !== undefined) updatePayload.longitud = params.longitud;
+    if (params.activa !== undefined) updatePayload.activa = params.activa;
+
+    const { error: agError } = await supabase
+      .from('agencia')
+      .update(updatePayload)
+      .eq('id_agencia', idAgencia);
+
+    if (agError) {
+      console.error('Error al actualizar agencia en Supabase:', agError.message);
+      throw agError;
+    }
+
+    // 2. Actualizar ventanillas si se especificaron
+    if (params.total_ventanillas !== undefined) {
+      const targetCount = Math.max(1, params.total_ventanillas);
+      const { data: existingVentanillas } = await supabase
+        .from('ventanilla')
+        .select('id_ventanilla, numero_ventanilla, activa')
+        .eq('id_agencia', idAgencia)
+        .order('id_ventanilla', { ascending: true });
+
+      const currentCount = existingVentanillas?.length || 0;
+
+      if (currentCount < targetCount) {
+        // Insertar las faltantes
+        const toAdd = Array.from({ length: targetCount - currentCount }, (_, idx) => ({
+          id_agencia: idAgencia,
+          numero_ventanilla: `V-${String(currentCount + idx + 1).padStart(2, '0')}`,
+          activa: true,
+        }));
+        await supabase.from('ventanilla').insert(toAdd);
+      } else if (currentCount > targetCount && existingVentanillas) {
+        // Desactivar las sobrantes para no romper integridad de citas existentes
+        const excessIds = existingVentanillas.slice(targetCount).map((v) => v.id_ventanilla);
+        await supabase
+          .from('ventanilla')
+          .update({ activa: false })
+          .in('id_ventanilla', excessIds);
+      }
+    }
+
+    // 3. Actualizar plantilla de horarios si se especificaron días
+    if (params.dias_semana && params.dias_semana.length > 0) {
+      await supabase.from('plantilla_horario_agencia').delete().eq('id_agencia', idAgencia);
+
+      const horariosToInsert = params.dias_semana.map((dia) => ({
+        id_agencia: idAgencia,
+        dia_semana: dia,
+        hora_apertura: params.hora_apertura ? (params.hora_apertura.length === 5 ? `${params.hora_apertura}:00` : params.hora_apertura) : '08:30:00',
+        hora_cierre: params.hora_cierre ? (params.hora_cierre.length === 5 ? `${params.hora_cierre}:00` : params.hora_cierre) : '17:30:00',
+        hora_inicio_almuerzo: params.hora_inicio_almuerzo
+          ? (params.hora_inicio_almuerzo.length === 5 ? `${params.hora_inicio_almuerzo}:00` : params.hora_inicio_almuerzo)
+          : '13:00:00',
+        hora_fin_almuerzo: params.hora_fin_almuerzo
+          ? (params.hora_fin_almuerzo.length === 5 ? `${params.hora_fin_almuerzo}:00` : params.hora_fin_almuerzo)
+          : '14:00:00',
+        intervalo_minutos: 15,
+        activa: true,
+      }));
+
+      await supabase.from('plantilla_horario_agencia').insert(horariosToInsert);
+    }
+
+    // 4. Actualizar trámites asociados si se especificaron
+    if (params.tramite_ids !== undefined) {
+      await supabase.from('agencia_tramite').delete().eq('id_agencia', idAgencia);
+
+      if (params.tramite_ids.length > 0) {
+        const tramitesToInsert = params.tramite_ids.map((idTr) => ({
+          id_agencia: idAgencia,
+          id_tramite: idTr,
+        }));
+        await supabase.from('agencia_tramite').insert(tramitesToInsert);
+      }
+    }
+  }
+
+  /**
+   * Alterna el estado operativo (activa/inactiva) de una ventanilla
+   */
+  async toggleVentanillaStatus(idVentanilla: number, activa: boolean): Promise<void> {
+    const supabase = createSupabaseBrowserClient();
+    const { error } = await supabase.from('ventanilla').update({ activa }).eq('id_ventanilla', idVentanilla);
+    if (error) {
+      console.error('Error al actualizar estado de ventanilla:', error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * Asigna un agente a una ventanilla desactivando cualquier asignación previa
+   */
+  async assignAgentToVentanilla(idVentanilla: number, idUsuario: string): Promise<void> {
+    const supabase = createSupabaseBrowserClient();
+    await supabase.from('personal_ventanilla').update({ activa: false }).eq('id_ventanilla', idVentanilla);
+    await supabase.from('personal_ventanilla').update({ activa: false }).eq('id_usuario', idUsuario);
+
+    const { error } = await supabase.from('personal_ventanilla').insert({
+      id_ventanilla: idVentanilla,
+      id_usuario: idUsuario,
+      fecha: new Date().toISOString().split('T')[0],
+      activa: true,
+    });
+    if (error) {
+      console.error('Error al asignar agente a ventanilla:', error.message);
+      throw error;
+    }
+  }
 }

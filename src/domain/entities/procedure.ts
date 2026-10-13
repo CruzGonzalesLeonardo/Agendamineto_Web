@@ -1,6 +1,6 @@
 export interface ProcedureRequirement {
-  id_requisito: number;
-  id_tramite: number;
+  id_requisito?: number;
+  id_tramite?: number;
   descripcion_requisito: string;
   es_obligatorio: boolean;
 }

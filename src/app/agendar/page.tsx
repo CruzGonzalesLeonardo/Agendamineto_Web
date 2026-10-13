@@ -15,6 +15,8 @@ import {
   SearchIcon,
   BuildingIcon,
   ClockIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
 } from '@/components/Icons';
 import { SupabaseAgencyRepository } from '@/infrastructure/repositories/supabase-agency-repository';
 import { SupabaseProcedureRepository } from '@/infrastructure/repositories/supabase-procedure-repository';
@@ -33,18 +35,32 @@ function AgendarContent() {
   // Datos reales obtenidos de Supabase
   const [agencies, setAgencies] = useState<Agency[]>([]);
   const [procedures, setProcedures] = useState<Procedure[]>([]);
+  const [agencyProceduresLoading, setAgencyProceduresLoading] = useState(false);
 
-  // Selección Local del Cliente (En memoria antes de enviar a DB remota)
+  // Selección Local del Cliente
   const [selectedAgency, setSelectedAgency] = useState<Agency | null>(null);
   const [selectedProcedure, setSelectedProcedure] = useState<Procedure | null>(null);
 
-  // Paso 3: Ventanilla, Fecha y Horario
-  const [selectedVentanilla, setSelectedVentanilla] = useState({
+  // Ventanillas reales de la agencia seleccionada
+  const [agencyVentanillas, setAgencyVentanillas] = useState<Array<{
+    id_ventanilla: number;
+    numero_ventanilla: string;
+    agente_nombre: string;
+  }>>([]);
+  const [selectedVentanilla, setSelectedVentanilla] = useState<{
+    id_ventanilla: number;
+    numero_ventanilla: string;
+  }>({
     id_ventanilla: 1,
-    numero_ventanilla: 'Ventanilla 01 - Atentido por Juan Pérez',
+    numero_ventanilla: 'Ventanilla 01',
   });
+
+  // Paso 3: Calendario interactivo y Horarios
   const [selectedDate, setSelectedDate] = useState<string>('2026-09-18');
-  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('De 07:30 am a 07:40 am');
+  const [calendarViewDate, setCalendarViewDate] = useState(() => new Date(2026, 8, 1)); // Septiembre 2026
+  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
+  const [occupiedSlots, setOccupiedSlots] = useState<Array<{ hora_inicio: string; hora_fin: string; id_ventanilla: number }>>([]);
+  const [loadingOccupiedSlots, setLoadingOccupiedSlots] = useState(false);
 
   // Filtros de búsqueda local para pasos 1 y 2
   const [agencySearch, setAgencySearch] = useState('');
@@ -96,30 +112,19 @@ function AgendarContent() {
 
     setUserSession(session);
 
-    // 3. Cargar agencias y trámites en vivo desde Supabase
+    // 3. Cargar agencias iniciales desde Supabase
     async function loadSupabaseData() {
       try {
-        const [agList, procList] = await Promise.all([
-          agencyRepo.getAgencies(),
-          procedureRepo.getProcedures(),
-        ]);
+        const agList = await agencyRepo.getAgencies();
         setAgencies(agList);
-        setProcedures(procList);
 
-        // Pre-seleccionar si venía un ID en los parámetros o sessionStorage
         const urlAgenciaId = searchParams.get('agenciaId') || sessionStorage.getItem('bn_selected_agenciaId');
-        const urlTramiteId = searchParams.get('tramiteId') || sessionStorage.getItem('bn_selected_tramiteId');
-
         if (agList.length > 0) {
           const matchAg = agList.find((a) => String(a.id_agencia) === urlAgenciaId);
           setSelectedAgency(matchAg || agList[0]);
         }
-        if (procList.length > 0) {
-          const matchProc = procList.find((p) => String(p.id_tramite) === urlTramiteId);
-          setSelectedProcedure(matchProc || procList[0]);
-        }
       } catch (err) {
-        console.error('Error al cargar datos en agendar:', err);
+        console.error('Error al cargar agencias en agendar:', err);
       } finally {
         setLoading(false);
       }
@@ -128,19 +133,206 @@ function AgendarContent() {
     loadSupabaseData();
   }, [searchParams, router]);
 
-  // Lista de horarios disponibles para el Paso 3
-  const availableTimeSlots = [
-    'De 07:30 am a 07:40 am',
-    'De 07:40 am a 07:50 am',
-    'De 07:50 am a 08:00 am',
-    'De 08:00 am a 08:15 am',
-    'De 08:15 am a 08:30 am',
-    'De 09:30 am a 09:45 am',
-    'De 10:00 am a 10:15 am',
-    'De 11:30 am a 11:45 am',
-    'De 02:30 pm a 02:45 pm',
-    'De 04:00 pm a 04:15 pm',
-  ];
+  // Cargar trámites y ventanillas específicos cada vez que cambia la agencia seleccionada
+  useEffect(() => {
+    if (!selectedAgency) return;
+
+    let isMounted = true;
+    async function loadAgencySpecificData() {
+      setAgencyProceduresLoading(true);
+      try {
+        const supabase = createSupabaseBrowserClient();
+
+        // 1. Trámites habilitados para esta agencia
+        let procList = await procedureRepo.getProceduresByAgency(selectedAgency!.id_agencia);
+        if (procList.length === 0) {
+          // Fallback en caso de que la agencia aún no tenga filas en agencia_tramite
+          procList = await procedureRepo.getProcedures();
+        }
+
+        // 2. Ventanillas de esta agencia con su asesor asignado
+        const { data: vList } = await supabase
+          .from('ventanilla')
+          .select(`
+            id_ventanilla,
+            numero_ventanilla,
+            id_agencia,
+            activa,
+            personal_ventanilla (
+              activa,
+              perfil_usuario (nombres, apellidos)
+            )
+          `)
+          .eq('id_agencia', selectedAgency!.id_agencia)
+          .eq('activa', true)
+          .order('numero_ventanilla', { ascending: true });
+
+        const mappedVentanillas = (vList || []).map((v: any) => {
+          const activeAgent = (v.personal_ventanilla || []).find((p: any) => p.activa);
+          const agentName = activeAgent?.perfil_usuario
+            ? `${activeAgent.perfil_usuario.nombres} ${activeAgent.perfil_usuario.apellidos}`
+            : 'Atención General';
+          return {
+            id_ventanilla: v.id_ventanilla,
+            numero_ventanilla: v.numero_ventanilla,
+            agente_nombre: agentName,
+          };
+        });
+
+        if (isMounted) {
+          setProcedures(procList);
+
+          // Preservar trámite seleccionado si aún es válido para esta agencia
+          const urlTramiteId = searchParams.get('tramiteId') || sessionStorage.getItem('bn_selected_tramiteId');
+          const matchingUrlProc = procList.find((p) => String(p.id_tramite) === urlTramiteId);
+          if (matchingUrlProc) {
+            setSelectedProcedure(matchingUrlProc);
+          } else if (procList.length > 0) {
+            setSelectedProcedure(procList[0]);
+          } else {
+            setSelectedProcedure(null);
+          }
+
+          setAgencyVentanillas(mappedVentanillas);
+          if (mappedVentanillas.length > 0) {
+            setSelectedVentanilla({
+              id_ventanilla: mappedVentanillas[0].id_ventanilla,
+              numero_ventanilla: mappedVentanillas[0].numero_ventanilla,
+            });
+          }
+        }
+      } catch (err) {
+        console.error('Error al sincronizar datos de la agencia:', err);
+      } finally {
+        if (isMounted) setAgencyProceduresLoading(false);
+      }
+    }
+
+    loadAgencySpecificData();
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedAgency]);
+
+  // Cargar citas ocupadas para la fecha y ventanilla seleccionada
+  useEffect(() => {
+    if (!selectedDate || !selectedVentanilla.id_ventanilla) return;
+
+    let isMounted = true;
+    async function loadOccupied() {
+      setLoadingOccupiedSlots(true);
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const { data, error } = await supabase
+          .from('cita')
+          .select('hora_inicio, hora_fin, id_ventanilla, estado_cita')
+          .eq('fecha', selectedDate)
+          .neq('estado_cita', 'cancelada');
+
+        if (!error && data && isMounted) {
+          setOccupiedSlots(data);
+        }
+      } catch (err) {
+        console.warn('Error al cargar citas ocupadas:', err);
+      } finally {
+        if (isMounted) setLoadingOccupiedSlots(false);
+      }
+    }
+
+    loadOccupied();
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedDate, selectedVentanilla.id_ventanilla]);
+
+  // GENERACIÓN DINÁMICA DE BLOQUES HORARIOS BASADA EN LA DURACIÓN DEL TRÁMITE
+  const generatedTimeSlots = React.useMemo(() => {
+    const duration = Math.max(15, selectedProcedure?.duracion_minutos || 15);
+    const slots: Array<{
+      slotText: string;
+      horaInicio24: string;
+      horaFin24: string;
+      isOccupied: boolean;
+      isBreak: boolean;
+    }> = [];
+
+    const startTotalMin = 8 * 60; // 08:00
+    const endTotalMin = 17 * 60;  // 17:00
+    const breakStartMin = 13 * 60; // 13:00 Receso
+    const breakEndMin = 14 * 60;   // 14:00 Receso
+
+    const format12h = (totalMin: number) => {
+      const h24 = Math.floor(totalMin / 60);
+      const m = totalMin % 60;
+      const period = h24 >= 12 ? 'pm' : 'am';
+      let h12 = h24 % 12;
+      if (h12 === 0) h12 = 12;
+      return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+    };
+
+    const format24h = (totalMin: number) => {
+      const h24 = Math.floor(totalMin / 60);
+      const m = totalMin % 60;
+      return `${String(h24).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`;
+    };
+
+    let curr = startTotalMin;
+    while (curr + duration <= endTotalMin) {
+      const next = curr + duration;
+
+      // Si el bloque cae completamente en horario de receso
+      if (curr >= breakStartMin && next <= breakEndMin) {
+        curr = next;
+        continue;
+      }
+
+      // Si el bloque se cruza con el inicio del receso, saltar a después del receso
+      if (curr < breakStartMin && next > breakStartMin) {
+        curr = breakEndMin;
+        continue;
+      }
+
+      const hInicio24 = format24h(curr);
+      const hFin24 = format24h(next);
+      const text = `De ${format12h(curr)} a ${format12h(next)}`;
+
+      // Comprobar si choca con una cita ocupada en esta ventanilla
+      const isOccupied = occupiedSlots.some((occ) => {
+        if (occ.id_ventanilla !== selectedVentanilla.id_ventanilla) return false;
+        const [occH1, occM1] = occ.hora_inicio.split(':').map(Number);
+        const [occH2, occM2] = occ.hora_fin.split(':').map(Number);
+        const occStart = occH1 * 60 + occM1;
+        const occEnd = occH2 * 60 + occM2;
+        // Solapamiento de intervalos
+        return curr < occEnd && next > occStart;
+      });
+
+      slots.push({
+        slotText: text,
+        horaInicio24: hInicio24,
+        horaFin24: hFin24,
+        isOccupied,
+        isBreak: false,
+      });
+
+      curr = next;
+    }
+
+    return slots;
+  }, [selectedProcedure?.duracion_minutos, occupiedSlots, selectedVentanilla.id_ventanilla]);
+
+  // Auto-seleccionar primer horario disponible al cambiar fecha, ventanilla o trámite
+  useEffect(() => {
+    if (generatedTimeSlots.length > 0) {
+      const stillValid = generatedTimeSlots.find((s) => s.slotText === selectedTimeSlot && !s.isOccupied);
+      if (!stillValid) {
+        const firstAvailable = generatedTimeSlots.find((s) => !s.isOccupied);
+        setSelectedTimeSlot(firstAvailable ? firstAvailable.slotText : '');
+      }
+    } else {
+      setSelectedTimeSlot('');
+    }
+  }, [generatedTimeSlots]);
 
   // CÓDIGO QR GENERADO LOCALMENTE (En memoria para vista previa)
   const localQrCode = `BN-CITA-${selectedAgency?.id_agencia || 1}-${selectedProcedure?.id_tramite || 1}-${selectedDate}`;
@@ -153,53 +345,41 @@ function AgendarContent() {
     const generatedTicketCode = `BN-${Math.floor(100000 + Math.random() * 900000)}`;
     const effectiveUserId = userSession?.id_usuario || 'a0000000-0000-0000-0000-000000000003';
     const effectiveTramiteId = selectedProcedure?.id_tramite || 1;
+    const effectiveVentanillaId = selectedVentanilla.id_ventanilla || 1;
 
     try {
       const supabase = createSupabaseBrowserClient();
 
-      // Determinar ventanilla de la agencia seleccionada
-      let ventanillaId = 1;
-      try {
-        const { data: vList } = await supabase
-          .from('ventanilla')
-          .select('id_ventanilla')
-          .eq('id_agencia', selectedAgency?.id_agencia || 1)
-          .eq('activa', true)
-          .limit(1);
+      // Buscar las horas exactas en generatedTimeSlots
+      const currentSlotObj = generatedTimeSlots.find((s) => s.slotText === selectedTimeSlot);
+      let horaInicio = currentSlotObj?.horaInicio24 || '08:00:00';
+      let horaFin = currentSlotObj?.horaFin24 || '08:30:00';
 
-        if (vList && vList.length > 0) {
-          ventanillaId = vList[0].id_ventanilla;
+      if (!currentSlotObj) {
+        const matchTimes = selectedTimeSlot.match(/(\d{1,2}):(\d{2})\s*(am|pm)\s*a\s*(\d{1,2}):(\d{2})\s*(am|pm)/i);
+        if (matchTimes) {
+          let h1 = parseInt(matchTimes[1], 10);
+          const m1 = matchTimes[2];
+          const p1 = matchTimes[3].toLowerCase();
+          let h2 = parseInt(matchTimes[4], 10);
+          const m2 = matchTimes[5];
+          const p2 = matchTimes[6].toLowerCase();
+
+          if (p1 === 'pm' && h1 < 12) h1 += 12;
+          if (p1 === 'am' && h1 === 12) h1 = 0;
+          if (p2 === 'pm' && h2 < 12) h2 += 12;
+          if (p2 === 'am' && h2 === 12) h2 = 0;
+
+          horaInicio = `${String(h1).padStart(2, '0')}:${m1}:00`;
+          horaFin = `${String(h2).padStart(2, '0')}:${m2}:00`;
         }
-      } catch (vErr) {
-        console.warn('Ventanilla fallback:', vErr);
-      }
-
-      // Extraer hora_inicio y hora_fin del bloque horario seleccionado
-      let horaInicio = '08:00:00';
-      let horaFin = '08:30:00';
-      const matchTimes = selectedTimeSlot.match(/(\d{1,2}):(\d{2})\s*(am|pm)\s*a\s*(\d{1,2}):(\d{2})\s*(am|pm)/i);
-      if (matchTimes) {
-        let h1 = parseInt(matchTimes[1], 10);
-        const m1 = matchTimes[2];
-        const p1 = matchTimes[3].toLowerCase();
-        let h2 = parseInt(matchTimes[4], 10);
-        const m2 = matchTimes[5];
-        const p2 = matchTimes[6].toLowerCase();
-
-        if (p1 === 'pm' && h1 < 12) h1 += 12;
-        if (p1 === 'am' && h1 === 12) h1 = 0;
-        if (p2 === 'pm' && h2 < 12) h2 += 12;
-        if (p2 === 'am' && h2 === 12) h2 = 0;
-
-        horaInicio = `${String(h1).padStart(2, '0')}:${m1}:00`;
-        horaFin = `${String(h2).padStart(2, '0')}:${m2}:00`;
       }
 
       // Inserción en la tabla cita con la nueva estructura
       const { error: insertErr } = await supabase.from('cita').insert({
         codigo_cita: generatedTicketCode,
         id_usuario: effectiveUserId,
-        id_ventanilla: ventanillaId,
+        id_ventanilla: effectiveVentanillaId,
         id_tramite: effectiveTramiteId,
         fecha: selectedDate,
         hora_inicio: horaInicio,
@@ -222,6 +402,73 @@ function AgendarContent() {
       setIsSubmitting(false);
     }
   };
+
+  // Cálculo de celdas del calendario para el mes visualizado
+  const calendarCells = React.useMemo(() => {
+    const year = calendarViewDate.getFullYear();
+    const month = calendarViewDate.getMonth();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const daysInPrevMonth = new Date(year, month, 0).getDate();
+    const firstDayIndex = new Date(year, month, 1).getDay();
+
+    const cells: Array<{
+      dayNumber: number;
+      dateString: string;
+      isCurrentMonth: boolean;
+      isSelected: boolean;
+      isSelectable: boolean;
+    }> = [];
+
+    // Días del mes anterior
+    for (let i = firstDayIndex - 1; i >= 0; i--) {
+      const dNum = daysInPrevMonth - i;
+      const prevDate = new Date(year, month - 1, dNum);
+      const prevDateStr = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+      cells.push({
+        dayNumber: dNum,
+        dateString: prevDateStr,
+        isCurrentMonth: false,
+        isSelected: prevDateStr === selectedDate,
+        isSelectable: false,
+      });
+    }
+
+    // Días del mes actual (habilitados de lunes a sábado)
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dateObj = new Date(year, month, d);
+      const dayOfWeek = dateObj.getDay();
+      const isSunday = dayOfWeek === 0;
+      const curDateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      cells.push({
+        dayNumber: d,
+        dateString: curDateStr,
+        isCurrentMonth: true,
+        isSelected: curDateStr === selectedDate,
+        isSelectable: !isSunday,
+      });
+    }
+
+    // Días del siguiente mes para completar las semanas
+    const remaining = (7 - (cells.length % 7)) % 7;
+    for (let nextD = 1; nextD <= remaining; nextD++) {
+      const nextDate = new Date(year, month + 1, nextD);
+      const nextDateStr = `${nextDate.getFullYear()}-${String(nextDate.getMonth() + 1).padStart(2, '0')}-${String(nextD).padStart(2, '0')}`;
+      cells.push({
+        dayNumber: nextD,
+        dateString: nextDateStr,
+        isCurrentMonth: false,
+        isSelected: nextDateStr === selectedDate,
+        isSelectable: false,
+      });
+    }
+
+    return cells;
+  }, [calendarViewDate, selectedDate]);
+
+  const monthNames = [
+    'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+    'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+  ];
 
   if (loading) {
     return (
@@ -268,12 +515,16 @@ function AgendarContent() {
               <UserIcon className="w-4 h-4 text-red-600" />
               <span>{userSession?.nombre || userSession?.email}</span>
             </div>
-            <Link
-              href="/login"
-              className="text-xs font-extrabold text-red-700 hover:text-red-800 hover:underline"
+            <button
+              onClick={() => {
+                localStorage.removeItem('bn_user_session');
+                window.dispatchEvent(new Event('bn_session_change'));
+                router.push('/');
+              }}
+              className="text-xs font-extrabold text-red-700 hover:text-red-800 hover:underline cursor-pointer"
             >
               Cerrar Sesión
-            </Link>
+            </button>
           </div>
         </div>
       </header>
@@ -447,40 +698,57 @@ function AgendarContent() {
                 </div>
 
                 <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
-                  {filteredProcedures.map((proc) => {
-                    const isSelected = selectedProcedure?.id_tramite === proc.id_tramite;
-                    const countReq = proc.requisitos?.length || 3;
-                    return (
-                      <div
-                        key={proc.id_tramite}
-                        onClick={() => setSelectedProcedure(proc)}
-                        className={`p-4 rounded-xl border transition flex items-center justify-between cursor-pointer ${
-                          isSelected
-                            ? 'bg-red-50 border-2 border-red-600 shadow-md'
-                            : 'bg-slate-50 border-slate-200 hover:bg-white hover:border-slate-300'
-                        }`}
-                      >
-                        <div>
-                          <h4 className="font-extrabold text-slate-900 text-base">
-                            {proc.nombre_tramite}
-                          </h4>
-                          <p className="text-xs text-slate-600 font-medium">
-                            Total {countReq} requerimientos para hacer el trámite
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          className={`px-5 py-2.5 rounded-lg text-xs font-extrabold uppercase tracking-wider transition ${
+                  {agencyProceduresLoading ? (
+                    <div className="p-8 text-center text-slate-500 font-bold flex items-center justify-center gap-2">
+                      <div className="w-5 h-5 border-2 border-red-600 border-t-transparent rounded-full animate-spin" />
+                      Cargando trámites de la agencia...
+                    </div>
+                  ) : filteredProcedures.length === 0 ? (
+                    <div className="p-8 text-center bg-slate-50 border border-slate-200 rounded-xl text-slate-500 font-medium text-xs">
+                      No se encontraron trámites disponibles para esta agencia.
+                    </div>
+                  ) : (
+                    filteredProcedures.map((proc) => {
+                      const isSelected = selectedProcedure?.id_tramite === proc.id_tramite;
+                      const countReq = proc.requisitos?.length || 0;
+                      return (
+                        <div
+                          key={proc.id_tramite}
+                          onClick={() => setSelectedProcedure(proc)}
+                          className={`p-4 rounded-xl border transition flex items-center justify-between cursor-pointer ${
                             isSelected
-                              ? 'bg-red-600 text-white shadow-md'
-                              : 'bg-slate-900 text-white hover:bg-red-600'
+                              ? 'bg-red-50 border-2 border-red-600 shadow-md'
+                              : 'bg-slate-50 border-slate-200 hover:bg-white hover:border-slate-300'
                           }`}
                         >
-                          {isSelected ? 'SELECCIONADO' : 'Elegir'}
-                        </button>
-                      </div>
-                    );
-                  })}
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <h4 className="font-extrabold text-slate-900 text-base">
+                                {proc.nombre_tramite}
+                              </h4>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-black text-red-700 bg-red-100/80 px-2.5 py-0.5 rounded-full border border-red-200">
+                                <ClockIcon className="w-3 h-3 text-red-600" />
+                                {proc.duracion_minutos || 15} min
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600 font-medium">
+                              Total {countReq} requerimientos para hacer el trámite
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            className={`px-5 py-2.5 rounded-lg text-xs font-extrabold uppercase tracking-wider transition shrink-0 ml-3 ${
+                              isSelected
+                                ? 'bg-red-600 text-white shadow-md'
+                                : 'bg-slate-900 text-white hover:bg-red-600'
+                            }`}
+                          >
+                            {isSelected ? 'SELECCIONADO' : 'Elegir'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
@@ -494,6 +762,13 @@ function AgendarContent() {
                     <h3 className="text-xl font-extrabold text-slate-900 mt-1">
                       TRÁMITE: {selectedProcedure?.nombre_tramite || 'Selecciona un trámite'}
                     </h3>
+                    {selectedProcedure && (
+                      <div className="mt-2 inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800 bg-slate-100 px-3 py-1 rounded-lg border border-slate-200">
+                        <ClockIcon className="w-4 h-4 text-red-600" />
+                        <span>Duración estimada del trámite:</span>
+                        <strong className="text-red-700">{selectedProcedure.duracion_minutos || 15} minutos</strong>
+                      </div>
+                    )}
                   </div>
 
                   <p className="text-sm text-slate-700 leading-relaxed font-medium">
@@ -546,114 +821,235 @@ function AgendarContent() {
         )}
 
         {/* ========================================================================= */}
-        {/* PASO 3: ELIGE TU TURNO (SELECTOR VENTANILLA + CALENDARIO + HORARIOS) */}
+        {/* PASO 3: ELIGE TU TURNO (SELECTOR VENTANILLA PROMINENTE + CALENDARIO + HORARIOS) */}
         {/* ========================================================================= */}
         {currentStep === 3 && (
           <div className="space-y-6">
-            {/* Selector de Ventanilla en la parte superior del paso 3 */}
-            <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4">
-              <label className="text-xs font-black text-slate-800 uppercase tracking-wider whitespace-nowrap">
-                VENTANILLA DISPONIBLE:
-              </label>
-              <select
-                value={selectedVentanilla.id_ventanilla}
-                onChange={(e) =>
-                  setSelectedVentanilla({
-                    id_ventanilla: Number(e.target.value),
-                    numero_ventanilla: e.target.options[e.target.selectedIndex].text,
-                  })
-                }
-                className="flex-1 w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 px-4 text-slate-900 font-bold text-sm focus:outline-none focus:border-red-600"
-              >
-                <option value={1}>Ventanilla 01 - Atendido por Juan Pérez (Agente Especialista)</option>
-                <option value={2}>Ventanilla 02 - Atendido por María Torres (Atención Preferencial)</option>
-                <option value={3}>Ventanilla 03 - Atendido por Carlos Mendoza (Caja General)</option>
-              </select>
+            {/* SECCIÓN DESTACADA: SELECCIÓN DE VENTANILLA VISIBLE */}
+            <div className="bg-white border-2 border-red-100 rounded-2xl p-6 shadow-md space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 uppercase flex items-center gap-2">
+                    <BuildingIcon className="w-5 h-5 text-red-600" />
+                    SELECCIONA LA VENTANILLA DE ATENCIÓN
+                  </h3>
+                  <p className="text-xs text-slate-500 font-medium mt-0.5">
+                    Elige con qué ventanilla o asesor prefieres realizar tu trámite en {selectedAgency?.nombre_agencia}
+                  </p>
+                </div>
+                <span className="text-xs font-black text-red-700 bg-red-50 border border-red-200 px-3 py-1 rounded-full self-start sm:self-auto">
+                  {agencyVentanillas.length} Ventanilla(s) disponibles
+                </span>
+              </div>
+
+              {/* Cuadrícula de tarjetas interactivas de ventanillas */}
+              {agencyVentanillas.length === 0 ? (
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-center text-xs text-slate-500 font-bold">
+                  No hay ventanillas activas registradas para esta agencia. Se asignará ventanilla general de atención.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                  {agencyVentanillas.map((v) => {
+                    const isSelected = selectedVentanilla.id_ventanilla === v.id_ventanilla;
+                    return (
+                      <div
+                        key={v.id_ventanilla}
+                        onClick={() =>
+                          setSelectedVentanilla({
+                            id_ventanilla: v.id_ventanilla,
+                            numero_ventanilla: v.numero_ventanilla,
+                          })
+                        }
+                        className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex flex-col justify-between relative ${
+                          isSelected
+                            ? 'bg-red-50/70 border-red-600 shadow-md scale-102 ring-2 ring-red-200'
+                            : 'bg-slate-50/50 border-slate-200 hover:border-slate-300 hover:bg-white'
+                        }`}
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className={`text-xs font-black px-2.5 py-0.5 rounded uppercase tracking-wider ${
+                              isSelected ? 'bg-red-600 text-white' : 'bg-slate-900 text-white'
+                            }`}>
+                              Ventanilla {v.numero_ventanilla}
+                            </span>
+                            {isSelected && (
+                              <CheckCircleIcon className="w-5 h-5 text-red-600" />
+                            )}
+                          </div>
+                          <div>
+                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">
+                              Asesor asignado
+                            </span>
+                            <h4 className="text-sm font-extrabold text-slate-900 line-clamp-1">
+                              {v.agente_nombre}
+                            </h4>
+                          </div>
+                        </div>
+
+                        <div className="mt-3 pt-2.5 border-t border-slate-200/60 flex items-center justify-between text-[11px] font-bold">
+                          <span className="text-emerald-700 flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                            Activa
+                          </span>
+                          <span className={isSelected ? 'text-red-700 font-black' : 'text-slate-500'}>
+                            {isSelected ? '✓ Seleccionada' : 'Elegir'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-              {/* Panel Izquierdo: Calendario Interactivo */}
+              {/* Panel Izquierdo: Calendario Interactivo con cambio de mes */}
               <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 shadow-xl space-y-4">
                 <div className="flex justify-between items-center border-b border-slate-200 pb-3">
-                  <h3 className="font-extrabold text-slate-900 text-lg uppercase flex items-center gap-2">
+                  <h3 className="font-extrabold text-slate-900 text-base uppercase flex items-center gap-2">
                     <CalendarIcon className="w-5 h-5 text-red-600" />
                     SELECCIONA EL DÍA DE ATENCIÓN
                   </h3>
-                  <span className="text-xs font-bold text-red-700 bg-red-50 px-3 py-1 rounded-full border border-red-200">
-                    Septiembre 2026
-                  </span>
+
+                  {/* Selector y navegadores de mes */}
+                  <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-2 py-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCalendarViewDate(
+                          new Date(calendarViewDate.getFullYear(), calendarViewDate.getMonth() - 1, 1)
+                        )
+                      }
+                      className="p-1 hover:bg-slate-200 rounded-lg text-slate-700 transition"
+                      title="Mes anterior"
+                    >
+                      <ChevronLeftIcon className="w-4 h-4" />
+                    </button>
+                    <span className="text-xs font-black text-slate-800 min-w-[120px] text-center uppercase tracking-wide">
+                      {monthNames[calendarViewDate.getMonth()]} {calendarViewDate.getFullYear()}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCalendarViewDate(
+                          new Date(calendarViewDate.getFullYear(), calendarViewDate.getMonth() + 1, 1)
+                        )
+                      }
+                      className="p-1 hover:bg-slate-200 rounded-lg text-slate-700 transition"
+                      title="Mes siguiente"
+                    >
+                      <ChevronRightIcon className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Componente Calendario Interactivo Mensual */}
-                <div className="grid grid-cols-7 gap-2 text-center pt-2">
+                <div className="grid grid-cols-7 gap-2 text-center pt-1">
                   {['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'].map((day) => (
                     <span key={day} className="text-xs font-black text-slate-400 uppercase py-1">
                       {day}
                     </span>
                   ))}
-                  {Array.from({ length: 30 }).map((_, i) => {
-                    const dayNum = i + 1;
-                    const dateStr = `2026-09-${dayNum < 10 ? '0' + dayNum : dayNum}`;
-                    const isSelected = selectedDate === dateStr;
-                    const isAvailable = dayNum >= 18 && dayNum <= 28;
-
+                  {calendarCells.map((cell, idx) => {
+                    const isSelected = selectedDate === cell.dateString;
                     return (
                       <button
-                        key={dayNum}
+                        key={`${cell.dateString}-${idx}`}
                         type="button"
-                        disabled={!isAvailable}
-                        onClick={() => setSelectedDate(dateStr)}
-                        className={`py-3 rounded-xl font-bold text-sm transition flex flex-col items-center justify-center ${
+                        disabled={!cell.isSelectable}
+                        onClick={() => setSelectedDate(cell.dateString)}
+                        className={`py-3 rounded-xl font-bold text-sm transition flex flex-col items-center justify-center relative ${
                           isSelected
-                            ? 'bg-red-600 text-white shadow-lg scale-105 font-black'
-                            : isAvailable
-                            ? 'bg-slate-50 text-slate-900 hover:bg-red-100 hover:text-red-700 border border-slate-200'
+                            ? 'bg-red-600 text-white shadow-lg scale-105 font-black ring-2 ring-red-300'
+                            : cell.isSelectable
+                            ? cell.isCurrentMonth
+                              ? 'bg-slate-50 text-slate-900 hover:bg-red-50 hover:text-red-700 border border-slate-200 hover:border-red-300'
+                              : 'bg-white text-slate-400 hover:bg-slate-100 border border-dashed border-slate-200'
                             : 'bg-slate-100 text-slate-300 cursor-not-allowed opacity-50'
                         }`}
                       >
-                        <span>{dayNum}</span>
+                        <span>{cell.dayNumber}</span>
                         {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-amber-300 mt-0.5" />}
                       </button>
                     );
                   })}
                 </div>
+
+                <div className="pt-2 text-[11px] text-slate-500 font-medium flex items-center justify-between border-t border-slate-100">
+                  <span>* Atención regular de Lunes a Sábado. Domingos sin atención.</span>
+                  <span className="font-bold text-slate-700">Día activo: <strong className="text-red-700">{selectedDate}</strong></span>
+                </div>
               </div>
 
-              {/* Panel Derecho: Rejilla de Horarios Disponibles */}
+              {/* Panel Derecho: Rejilla de Horarios Dinámicos con Ocupados en Rojo/Gris */}
               <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 shadow-xl flex flex-col justify-between">
                 <div className="space-y-4">
-                  <div className="border-b border-slate-200 pb-3">
-                    <h3 className="text-base font-extrabold text-slate-900 uppercase">
-                      HORARIOS DISPONIBLES ({selectedDate})
-                    </h3>
-                    <p className="text-xs text-slate-500 font-medium">
-                      Selecciona la franja horaria para tu cita
-                    </p>
+                  <div className="border-b border-slate-200 pb-3 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-900 uppercase">
+                        HORARIOS DISPONIBLES
+                      </h3>
+                      <p className="text-xs text-slate-500 font-medium mt-0.5">
+                        Intervalos de <strong className="text-red-700">{selectedProcedure?.duracion_minutos || 15} min</strong> para tu trámite
+                      </p>
+                    </div>
+                    {loadingOccupiedSlots && (
+                      <div className="w-4 h-4 border-2 border-red-600 border-t-transparent rounded-full animate-spin" />
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 max-h-[340px] overflow-y-auto pr-1">
-                    {availableTimeSlots.map((slot) => {
-                      const isSelected = selectedTimeSlot === slot;
+                  {/* Cuadrícula de slots */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[360px] overflow-y-auto pr-1">
+                    {generatedTimeSlots.map((slot) => {
+                      const isSelected = selectedTimeSlot === slot.slotText;
+                      if (slot.isOccupied) {
+                        return (
+                          <div
+                            key={slot.slotText}
+                            className="p-3 rounded-xl border border-slate-200 bg-slate-100 text-slate-400 flex flex-col items-center justify-center text-center cursor-not-allowed select-none opacity-80"
+                            title="Horario ocupado por otra cita en esta ventanilla"
+                          >
+                            <span className="text-xs font-bold line-through">{slot.slotText}</span>
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-rose-700 bg-rose-100/90 px-2 py-0.5 rounded-full mt-1 border border-rose-200">
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
+                              Ocupado
+                            </span>
+                          </div>
+                        );
+                      }
+
                       return (
                         <button
-                          key={slot}
+                          key={slot.slotText}
                           type="button"
-                          onClick={() => setSelectedTimeSlot(slot)}
-                          className={`p-3 rounded-xl font-extrabold text-xs transition border text-center ${
+                          onClick={() => setSelectedTimeSlot(slot.slotText)}
+                          className={`p-3 rounded-xl font-extrabold text-xs transition border flex flex-col items-center justify-center text-center cursor-pointer ${
                             isSelected
-                              ? 'bg-slate-900 text-white border-slate-900 shadow-md scale-105'
-                              : 'bg-slate-50 text-slate-800 border-slate-200 hover:border-red-500 hover:bg-red-50'
+                              ? 'bg-slate-900 text-white border-slate-900 shadow-md scale-102 ring-2 ring-slate-400'
+                              : 'bg-slate-50 text-slate-800 border-slate-200 hover:border-red-500 hover:bg-red-50 hover:text-red-700'
                           }`}
                         >
-                          {slot}
+                          <span>{slot.slotText}</span>
+                          <span className={`text-[10px] font-bold mt-1 ${isSelected ? 'text-emerald-300' : 'text-emerald-700'}`}>
+                            ● Disponible
+                          </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-slate-100 text-xs text-slate-600 font-semibold">
-                  Turno seleccionado: <strong className="text-red-700">{selectedTimeSlot}</strong>
+                <div className="pt-4 border-t border-slate-100 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-slate-600 font-semibold">
+                    <span>Horario seleccionado:</span>
+                    <strong className="text-red-700 font-extrabold">
+                      {selectedTimeSlot || 'Ninguno seleccionado'}
+                    </strong>
+                  </div>
+                  <div className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                    ☕ <strong>Horario de refrigerio:</strong> De 01:00 pm a 02:00 pm el personal realiza receso operativo.
+                  </div>
                 </div>
               </div>
             </div>
@@ -662,14 +1058,14 @@ function AgendarContent() {
             <div className="flex justify-between pt-4">
               <button
                 onClick={() => setCurrentStep(2)}
-                className="px-6 py-3.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-extrabold rounded-xl transition text-sm uppercase tracking-wider"
+                className="px-6 py-3.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-extrabold rounded-xl transition text-sm uppercase tracking-wider cursor-pointer"
               >
                 ← Anterior
               </button>
               <button
                 onClick={() => setCurrentStep(4)}
                 disabled={!selectedTimeSlot}
-                className="px-8 py-4 bg-slate-900 hover:bg-red-600 text-white font-extrabold rounded-xl shadow-xl transition text-base uppercase tracking-wider disabled:opacity-40"
+                className="px-8 py-4 bg-slate-900 hover:bg-red-600 text-white font-extrabold rounded-xl shadow-xl transition text-base uppercase tracking-wider disabled:opacity-40 cursor-pointer"
               >
                 Siguiente →
               </button>

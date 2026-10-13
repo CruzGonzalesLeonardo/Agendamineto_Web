@@ -7,9 +7,9 @@ interface LogoProps {
 
 export function LogoBancoNacion({ className = '', showSubtitle = true }: LogoProps) {
   return (
-    <div className={`inline-flex items-center bg-white border-2 border-red-600 rounded-2xl px-3.5 py-2 shadow-sm ${className}`}>
+    <div className={`inline-flex items-center bg-white border-2 border-red-600 rounded-xl px-3 py-1.5 shadow-xs shrink-0 select-none ${className}`}>
       {/* Icono del Calendario y Reloj de Agendamiento */}
-      <div className="relative w-11 h-11 shrink-0 mr-3 flex items-center justify-center">
+      <div className="relative w-8 h-8 sm:w-9 sm:h-9 shrink-0 mr-2.5 flex items-center justify-center">
         <svg className="w-full h-full text-red-600" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
           {/* Cuerpo del Calendario */}
           <rect x="8" y="18" width="70" height="68" rx="12" fill="#C8102E" />
@@ -39,23 +39,19 @@ export function LogoBancoNacion({ className = '', showSubtitle = true }: LogoPro
         </svg>
       </div>
 
-      {/* Contenedor Tipográfico perfectamente acotado sin desbordamiento */}
-      <div className="flex flex-col justify-center text-left">
-        <span className="text-red-600 font-black tracking-tight text-lg leading-none uppercase">
+      {/* Contenedor Tipográfico perfectamente encajado sin desbordamientos */}
+      <div className="flex flex-col justify-center text-left leading-none">
+        <span className="text-red-600 font-black tracking-tight text-sm leading-tight uppercase">
           BANCO
         </span>
-        <span className="text-red-600 font-black tracking-tight text-sm leading-tight uppercase">
+        <span className="text-red-600 font-black tracking-tight text-xs leading-none uppercase">
           DE LA NACIÓN
         </span>
 
         {showSubtitle && (
-          <div className="pt-0.5">
-            <div className="w-full h-[1.5px] bg-red-600 mb-1 rounded-full" />
-            <span className="block text-red-600 font-bold text-[8.5px] tracking-wider uppercase leading-tight whitespace-nowrap">
-              AGENDAMIENTO DE CITAS
-            </span>
-            <span className="block text-red-600 font-bold text-[8.5px] tracking-wider uppercase leading-tight whitespace-nowrap">
-              Y ORIENTACIÓN
+          <div className="pt-1 mt-0.5 border-t border-red-600/70">
+            <span className="block text-red-600 font-bold text-[7px] sm:text-[7.5px] tracking-wider uppercase leading-none whitespace-nowrap">
+              AGENDAMIENTO DE CITAS Y ORIENTACIÓN
             </span>
           </div>
         )}
