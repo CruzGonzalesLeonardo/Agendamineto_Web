@@ -611,6 +611,172 @@ export class SupabaseUserRepository {
   }
 
   /**
+   * Registro público de nuevo ciudadano (siempre asigna estrictamente Rol 1: CLIENTE)
+   */
+  async registerClientAccount(input: {
+    dni: string;
+    nombres: string;
+    apellidos: string;
+    correo: string;
+    telefono?: string;
+    password: string;
+  }): Promise<UserProfile> {
+    const supabase = createSupabaseBrowserClient();
+    const cleanDni = input.dni.trim();
+    const cleanNombres = input.nombres.trim();
+    const cleanApellidos = input.apellidos.trim();
+    const cleanEmail = input.correo.trim().toLowerCase();
+    const cleanTelefono = input.telefono?.trim() || null;
+    const cleanPassword = input.password.trim();
+
+    if (!/^\d{8}$/.test(cleanDni)) {
+      throw new Error('El DNI debe contener exactamente 8 dígitos numéricos.');
+    }
+    if (!cleanNombres || !cleanApellidos) {
+      throw new Error('Debes ingresar tus nombres y apellidos completos.');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Ingresa un correo electrónico válido.');
+    }
+    if (cleanPassword.length < 6) {
+      throw new Error('La contraseña debe tener al menos 6 caracteres.');
+    }
+
+    // Verificar duplicados por DNI y por correo antes de registrar
+    const { data: existingDni, error: dniCheckErr } = await supabase
+      .from('perfil_usuario')
+      .select('id_usuario')
+      .eq('dni', cleanDni)
+      .limit(1);
+
+    if (dniCheckErr) {
+      throw new Error(`No se pudo validar el DNI en el servidor: ${dniCheckErr.message}`);
+    }
+    if (existingDni && existingDni.length > 0) {
+      throw new Error(`Ya existe una cuenta registrada con el DNI ${cleanDni}. Inicia sesión para continuar.`);
+    }
+
+    const { data: existingEmail, error: emailCheckErr } = await supabase
+      .from('perfil_usuario')
+      .select('id_usuario')
+      .ilike('correo', cleanEmail)
+      .limit(1);
+
+    if (emailCheckErr) {
+      throw new Error(`No se pudo validar el correo en el servidor: ${emailCheckErr.message}`);
+    }
+    if (existingEmail && existingEmail.length > 0) {
+      throw new Error(`Ya existe una cuenta registrada con el correo ${cleanEmail}. Inicia sesión para continuar.`);
+    }
+
+    const newUserId =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : 'c' + Math.random().toString(36).substring(2, 10) + '-0000-0000-0000-000000000000';
+
+    // Rol fijo e inmutable: 1 = CLIENTE (sin agencia asignada)
+    const CLIENT_ROLE_ID = 1;
+
+    const insertPayload: any = {
+      id_usuario: newUserId,
+      dni: cleanDni,
+      nombres: cleanNombres,
+      apellidos: cleanApellidos,
+      correo: cleanEmail,
+      telefono: cleanTelefono,
+      id_rol: CLIENT_ROLE_ID,
+      id_agencia: null,
+      password_hash: cleanPassword,
+    };
+
+    let finalUserId = newUserId;
+    const { error: directInsertError } = await supabase.from('perfil_usuario').insert(insertPayload);
+
+    if (directInsertError) {
+      const errMsg = directInsertError.message?.toLowerCase() || '';
+      const isForeignKeyError =
+        errMsg.includes('foreign key') || errMsg.includes('fkey') || directInsertError.code === '23503';
+
+      if (isForeignKeyError) {
+        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+        const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
+        const isolatedClient = createClient(supabaseUrl, supabaseKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
+
+        const { data: authData, error: authError } = await isolatedClient.auth.signUp({
+          email: cleanEmail,
+          password: cleanPassword,
+          options: {
+            data: {
+              dni: cleanDni,
+              nombres: cleanNombres,
+              apellidos: cleanApellidos,
+              telefono: cleanTelefono,
+            },
+          },
+        });
+
+        if (authError || !authData.user?.id) {
+          if (authError?.message?.toLowerCase().includes('rate limit')) {
+            throw new Error(
+              'Se alcanzó el límite temporal de registro de correos en Supabase. Intenta nuevamente en unos minutos.'
+            );
+          }
+          if (authError?.message?.toLowerCase().includes('already registered')) {
+            throw new Error(`El correo ${cleanEmail} ya se encuentra registrado. Inicia sesión para continuar.`);
+          }
+          throw new Error(authError?.message || `No se pudo crear la cuenta: ${directInsertError.message}`);
+        }
+
+        finalUserId = authData.user.id;
+
+        // Asegurar perfil completo con rol estrictamente fijado a CLIENTE (id_rol = 1)
+        const { error: upsertErr } = await supabase
+          .from('perfil_usuario')
+          .upsert(
+            {
+              id_usuario: finalUserId,
+              dni: cleanDni,
+              nombres: cleanNombres,
+              apellidos: cleanApellidos,
+              correo: cleanEmail,
+              telefono: cleanTelefono,
+              id_rol: CLIENT_ROLE_ID,
+              id_agencia: null,
+              password_hash: cleanPassword,
+            } as any,
+            { onConflict: 'id_usuario' }
+          );
+
+        if (upsertErr) {
+          throw new Error(`La cuenta fue creada pero no se pudo completar el perfil ciudadano: ${upsertErr.message}`);
+        }
+      } else if (directInsertError.code === '23505') {
+        throw new Error('El DNI o correo electrónico ya se encuentra registrado en el sistema.');
+      } else {
+        throw new Error(`Error al registrar cuenta de cliente: ${directInsertError.message}`);
+      }
+    }
+
+    const fullName = `${cleanNombres} ${cleanApellidos}`.trim();
+    return {
+      id_usuario: finalUserId,
+      dni: cleanDni,
+      nombres: cleanNombres,
+      apellidos: cleanApellidos,
+      nombre_completo: fullName,
+      correo: cleanEmail,
+      telefono: cleanTelefono,
+      id_rol: CLIENT_ROLE_ID,
+      rol_nombre: 'Cliente',
+      rol: 'CLIENTE',
+      id_agencia: null,
+      agencia_nombre: null,
+    };
+  }
+
+  /**
    * Actualiza los datos de un cliente
    */
   async updateClientMember(

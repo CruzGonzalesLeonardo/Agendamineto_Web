@@ -89,7 +89,7 @@ export function LoginDrawer({
       setErrorMessage(null);
       const session = checkStoredSession();
       if (session && isClientRole(session)) {
-        loadCitizenAppointments(session.id_usuario);
+        loadCitizenAppointments(session.id_usuario, session);
       }
     }
   }, [isOpen]);
@@ -117,7 +117,8 @@ export function LoginDrawer({
   };
 
   // Cargar citas del cliente desde Supabase
-  const loadCitizenAppointments = async (userId: string) => {
+  const loadCitizenAppointments = async (userId: string, sessionOverride?: any) => {
+    const activeSession = sessionOverride || userSession;
     setLoadingAppointments(true);
     try {
       const supabase = createSupabaseBrowserClient();
@@ -154,12 +155,12 @@ export function LoginDrawer({
           hora_fin: c.hora_fin || '08:15',
           estado_cita: c.estado_cita,
           codigo_qr: c.codigo_qr || c.codigo_cita,
-          cliente_nombre: userSession?.nombre || 'Maria Quispe Ciudadana',
-          cliente_dni: userSession?.dni || '87654321',
+          cliente_nombre: activeSession?.nombre || 'Ciudadano',
+          cliente_dni: activeSession?.dni || '',
         }));
         setAppointments(mapped);
-      } else {
-        // Cita inicial de demostración
+      } else if (userId === 'a0000000-0000-0000-0000-000000000003') {
+        // Cita inicial de demostración solo para la cuenta demo
         setAppointments([
           {
             id_cita: 'demo-1',
@@ -172,10 +173,12 @@ export function LoginDrawer({
             hora_fin: '08:15',
             estado_cita: 'atendida',
             codigo_qr: 'CIT-2026-001',
-            cliente_nombre: userSession?.nombre || 'Maria Quispe Ciudadana',
-            cliente_dni: userSession?.dni || '87654321',
+            cliente_nombre: activeSession?.nombre || 'Maria Quispe Ciudadana',
+            cliente_dni: activeSession?.dni || '87654321',
           },
         ]);
+      } else {
+        setAppointments([]);
       }
     } catch (err) {
       console.error('Error cargando citas:', err);
@@ -191,6 +194,17 @@ export function LoginDrawer({
     if (tramiteId) params.set('tramiteId', String(tramiteId));
     if (agenciaId) params.set('agenciaId', String(agenciaId));
     const targetUrl = params.toString() ? `/agendar?${params.toString()}` : '/agendar';
+    router.push(targetUrl);
+  };
+
+  // Redirigir hacia la interfaz independiente de Registro de Cliente
+  const handleGoToRegistro = () => {
+    onClose();
+    const params = new URLSearchParams();
+    if (redirectUrl && redirectUrl !== '/') params.set('redirect', redirectUrl);
+    if (tramiteId) params.set('tramiteId', String(tramiteId));
+    if (agenciaId) params.set('agenciaId', String(agenciaId));
+    const targetUrl = params.toString() ? `/registro?${params.toString()}` : '/registro';
     router.push(targetUrl);
   };
 
@@ -254,7 +268,7 @@ export function LoginDrawer({
 
       // Si es CLIENTE: transformar este Drawer en su Portal de Citas
       setUserSession(sessionData);
-      loadCitizenAppointments(sessionData.id_usuario);
+      loadCitizenAppointments(sessionData.id_usuario, sessionData);
     } catch (err: any) {
       console.error('Error de autenticación unificada:', err);
       setErrorMessage(err?.message || 'Error al conectar con la base de datos de Supabase.');
@@ -605,7 +619,27 @@ export function LoginDrawer({
                     </button>
                   </form>
 
-                  {/* Accesos rápidos Demo */}
+                  {/* Acceso a registro independiente exclusivo para nuevos clientes */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+                    <div className="text-center sm:text-left">
+                      <p className="text-xs font-extrabold text-slate-900">
+                        ¿Aún no tienes una cuenta?
+                      </p>
+                      <p className="text-[11px] text-slate-600 font-medium">
+                        Regístrate como cliente para poder agendar tu cita.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleGoToRegistro}
+                      className="w-full sm:w-auto px-4 py-2.5 bg-slate-900 hover:bg-red-700 text-white font-extrabold rounded-xl text-[11px] uppercase tracking-wider transition cursor-pointer shrink-0 shadow-xs"
+                    >
+                      Crear Cuenta
+                    </button>
+                  </div>
+
+                  {/* Accesos rápidos Demo (ocultables con NEXT_PUBLIC_SHOW_DEMO_ACCOUNTS=false) */}
+                  {process.env.NEXT_PUBLIC_SHOW_DEMO_ACCOUNTS !== 'false' && (
                   <div className="pt-4 border-t border-slate-200 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
@@ -672,6 +706,7 @@ export function LoginDrawer({
                       </button>
                     </div>
                   </div>
+                  )}
                 </div>
               )}
             </div>
